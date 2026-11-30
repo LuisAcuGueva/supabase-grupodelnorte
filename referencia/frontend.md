@@ -1,27 +1,30 @@
-# Referencia frontend — Vue 3 + Vite (adaptable a Vue 2)
+# Referencia frontend — Vue 3 + TypeScript + Vite
+
+El proyecto nace con `proyecto-nuevo` (Vue 3 + TypeScript + Router + Pinia + ESLint + Prettier) y ya trae
+`@supabase/supabase-js` y el cliente en `src/lib/supabase.ts`. Si falta algo:
 
 ```bash
 npm install @supabase/supabase-js
 ```
 
-## `src/lib/supabase.js` — cliente único
+## `src/lib/supabase.ts` — cliente único
 
-Es el cliente oficial: cópialo tal cual desde `plantillas/supabase.js` (mismo contenido que este bloque).
-Si cambias uno, cambia el otro.
+Es el cliente oficial: es el mismo que genera `proyecto-nuevo`; si falta, cópialo tal cual desde
+`plantillas/supabase.ts` (mismo contenido que este bloque). Si cambias uno, cambia el otro.
 
-```js
+```ts
 import { createClient } from '@supabase/supabase-js'
 
 // Leer el tipo de enlace ANTES de crear el cliente (el cliente limpia el #hash de la URL al iniciar).
 // Invitación: #access_token=…&type=invite · Recuperación: type=recovery · Error: #error=…&error_code=otp_expired
 const hash = new URLSearchParams(window.location.hash.slice(1))
-export const enlaceAuth = {
+export const enlaceAuth: { tipo: string | null; error: string | null } = {
   tipo: hash.get('type'),                       // 'invite' | 'recovery' | null
   error: hash.get('error_description'),
 }
 
-export const SLUG = import.meta.env.VITE_SUPABASE_SCHEMA
-export const BUCKET = import.meta.env.VITE_SUPABASE_BUCKET
+export const SLUG: string = import.meta.env.VITE_SUPABASE_SCHEMA
+export const BUCKET: string = import.meta.env.VITE_SUPABASE_BUCKET
 
 export const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -32,24 +35,37 @@ export const supabase = createClient(
 export const control = () => supabase.schema('control')
 ```
 
-Vue 2 con Vue CLI: variables `VUE_APP_SUPABASE_*` y `process.env.VUE_APP_…`. Vue 2 con Vite: igual que arriba.
+Tipos de las variables: `plantillas/env.d.ts` (cópialo a la raíz del proyecto, junto a `vite.config.ts`; si
+`create-vue` ya creó un `env.d.ts`, añade ahí la interfaz `ImportMetaEnv`).
 
-## `src/composables/useSesion.js` — sesión + rol en el proyecto
+## `src/composables/useSesion.ts` — sesión + rol en el proyecto
 
-```js
+```ts
 import { ref, computed } from 'vue'
+import type { Session } from '@supabase/supabase-js'
 import { supabase, control, SLUG } from '@/lib/supabase'
 
-const sesion = ref(null)
-const rol = ref(null)            // 'admin' | 'editor' | 'lector' | null (null = no es miembro)
-const cargando = ref(true)
-let iniciado
+// Roles por defecto: 'admin' | 'editor' | 'lector'. El administrador puede añadir otros (p. ej. 'supervisor'),
+// por eso el tipo es string. null = no es miembro del proyecto.
+export type Rol = string
 
-async function cargarRol() {
+interface MiProyecto {
+  proyecto: string
+  nombre: string
+  rol: string
+  url_app: string | null
+}
+
+const sesion = ref<Session | null>(null)
+const rol = ref<Rol | null>(null)
+const cargando = ref(true)
+let iniciado: Promise<void> | undefined
+
+async function cargarRol(): Promise<void> {
   if (!sesion.value) { rol.value = null; return }
   const { data, error } = await control().rpc('mis_proyectos')
   if (error) throw error
-  rol.value = data.find((p) => p.proyecto === SLUG)?.rol ?? null
+  rol.value = (data as MiProyecto[]).find((p) => p.proyecto === SLUG)?.rol ?? null
   if (rol.value) {
     // Perfil visible para los demás miembros (si el proyecto tiene la tabla perfiles).
     // Solo se envía `email`: `id` lo pone la BD (default auth.uid()) y no tiene grant update (SKILL.md §4c);
@@ -61,7 +77,7 @@ async function cargarRol() {
   }
 }
 
-export function iniciarSesion() {
+export function iniciarSesion(): Promise<void> {
   iniciado ??= (async () => {
     const { data } = await supabase.auth.getSession()
     sesion.value = data.session
@@ -83,20 +99,29 @@ export function useSesion() {
     sesion, rol, cargando,
     usuario: computed(() => sesion.value?.user ?? null),
     esMiembro: computed(() => !!rol.value),
-    puede: (...roles) => roles.includes(rol.value),     // puede('admin','editor')
+    puede: (...roles: Rol[]) => rol.value !== null && roles.includes(rol.value),   // puede('admin','editor')
     recargarRol: cargarRol,
   }
 }
 ```
 
-Si el proyecto no tiene `perfiles`, quita el `upsert`.
+Si el proyecto no tiene `perfiles`, quita el `upsert`. Si el proyecto aún está **pendiente** (`.env.local` con
+`PENDIENTE`), `iniciarSesion()` fallará al llamar a la API: la interfaz puede mostrar el login pero no entrar de verdad.
 
-## Router — guardia de acceso
+## Router — guardia de acceso (`src/router/index.ts`)
 
-```js
+```ts
 import { createRouter, createWebHistory } from 'vue-router'
 import { enlaceAuth } from '@/lib/supabase'
 import { iniciarSesion, useSesion } from '@/composables/useSesion'
+
+// Tipar `meta` de las rutas (poner en src/router/index.ts o en un .d.ts)
+declare module 'vue-router' {
+  interface RouteMeta {
+    publica?: boolean
+    roles?: string[]
+  }
+}
 
 const router = createRouter({
   history: createWebHistory(),
@@ -123,7 +148,7 @@ router.beforeEach(async (to) => {
   if (to.meta.publica) return true
   if (!sesion.value) return { path: '/login', query: { volver: to.fullPath } }
   if (!rol.value && to.path !== '/sin-acceso') return { path: '/sin-acceso' }
-  if (to.meta.roles && !to.meta.roles.includes(rol.value)) return { path: '/' }
+  if (to.meta.roles && (!rol.value || !to.meta.roles.includes(rol.value))) return { path: '/' }
   return true
 })
 
@@ -134,7 +159,7 @@ La guardia es comodidad de UI. Lo que protege los datos es RLS.
 
 ## Login, recuperación y definir contraseña
 
-```js
+```ts
 // Login
 const { error } = await supabase.auth.signInWithPassword({ email, password })
 // error.message 'Invalid login credentials' → "Correo o contraseña incorrectos"
@@ -159,7 +184,7 @@ await supabase.auth.signOut()
 
 ## Datos
 
-```js
+```ts
 import { supabase } from '@/lib/supabase'
 
 const { data, error } = await supabase
@@ -180,7 +205,7 @@ await supabase.from('tareas').delete().eq('id', id)
 
 ## Panel de miembros (solo admin)
 
-```js
+```ts
 import { control, SLUG } from '@/lib/supabase'
 
 const { data: miembros }     = await control().rpc('miembros_de', { p_proyecto: SLUG })
@@ -197,7 +222,7 @@ Errores a mostrar tal cual (vienen en español): "No autorizado…", "Correo inv
 
 ## Storage (bucket privado `<slug>`)
 
-```js
+```ts
 import { supabase, BUCKET } from '@/lib/supabase'
 
 // SUBIR: primero el archivo, después la fila. Si la fila falla, borrar el archivo.
@@ -223,7 +248,7 @@ if (rutas.length) {
 }
 
 // Las claves de Storage no admiten todos los caracteres: dejar letras, números, punto, guion y _
-function nombreSeguro(nombre) {
+function nombreSeguro(nombre: string): string {
   return nombre.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.-]+/g, '_').slice(-100)
 }
 ```
@@ -233,16 +258,25 @@ a `lector`, pero recuerda que el servidor lo impone igual.
 
 ## Variables de entorno
 
-`.env.local` (no se sube a git):
+`.env.local` (no se sube a git; lo crea `proyecto-nuevo` y el administrador entrega los valores definitivos):
 ```
 VITE_SUPABASE_URL=https://supabase.grupodelnorte.cloud
 VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
 VITE_SUPABASE_SCHEMA=<slug>
 VITE_SUPABASE_BUCKET=<slug>
 ```
-Las credenciales `DB_*` van en `.env.db` (solo para migraciones), nunca en `.env.local` ni con prefijo `VITE_`.
+Son las **únicas** variables del dev: no hay `.env.db` ni credenciales de base de datos en su PC. Si
+`VITE_SUPABASE_PUBLISHABLE_KEY` contiene `PENDIENTE`, el proyecto aún no existe en el servidor (ver SKILL.md §10).
+Vite lee `.env.local` al arrancar: tras cambiarlo, reinicia `npm run dev`.
 
 ## Publicación
 
 `npm run build` genera `dist/`. El administrador la publica en `https://<slug>.grupodelnorte.cloud`
 (nginx con fallback a `index.html` para `createWebHistory`).
+
+## Nota: versión JavaScript (proyectos antiguos)
+
+Los proyectos nuevos son TypeScript. Si un proyecto existente sigue en JavaScript, usa los mismos bloques con
+extensión `.js` y sin tipos (quita `: string`, `: Promise<void>`, `import type …`, `<Session | null>`, el `declare module`
+de `RouteMeta` y la interfaz `MiProyecto`); el cliente está en `plantillas/supabase.js`. Vue 2 con Vue CLI usa
+`process.env.VUE_APP_SUPABASE_*` en lugar de `import.meta.env.VITE_SUPABASE_*`.

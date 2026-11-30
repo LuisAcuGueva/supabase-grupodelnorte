@@ -1,5 +1,5 @@
 -- Ejemplo de primera migración. Sustituir <slug> por el slug literal del proyecto.
--- Sin begin/commit: migrar.mjs la ejecuta en una transacción.
+-- Sin begin/commit: el administrador la aplica dentro de una transacción.
 -- Sigue las "Reglas de seguridad obligatorias" de SKILL.md (ejemplo completo: referencia/ejemplo-migracion.md).
 
 -- Perfiles: nombre/correo visibles para los miembros (auth.users no es accesible)

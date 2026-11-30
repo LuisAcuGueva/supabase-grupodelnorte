@@ -1,6 +1,6 @@
 ---
 name: supabase-grupodelnorte
-description: Reglas obligatorias para usar el Supabase compartido de Grupo del Norte (https://supabase.grupodelnorte.cloud). Úsala SIEMPRE antes de escribir o cambiar código que toque Supabase, base de datos, tablas, SQL, migraciones, políticas RLS, login, usuarios, invitaciones, roles, permisos, archivos/Storage o variables de entorno de Supabase en este proyecto (Vue 2 o Vue 3).
+description: Reglas obligatorias para usar el Supabase compartido de Grupo del Norte (https://supabase.grupodelnorte.cloud). Úsala SIEMPRE antes de escribir o cambiar código que toque Supabase, base de datos, tablas, SQL, migraciones, políticas RLS, login, usuarios, invitaciones, roles, permisos, archivos/Storage o variables de entorno de Supabase en este proyecto (Vue 3 + TypeScript).
 ---
 
 # Supabase de Grupo del Norte — reglas para desarrollar
@@ -11,6 +11,12 @@ service key, registro abierto) **no aplican aquí**. Sigue estas reglas por enci
 
 Antes de empezar, lee `.env.local` del proyecto: `VITE_SUPABASE_SCHEMA` es el **slug** del proyecto
 (= nombre del esquema = nombre del bucket). En este documento se escribe `<slug>`; en el código SQL escríbelo **literal**.
+
+**Flujo de trabajo (definitivo).** El proyecto lo crea el dev con el comando `proyecto-nuevo` (Vue 3 + TypeScript +
+Router + Pinia + ESLint + Prettier, cliente en `src/lib/supabase.ts`, carpeta en kebab-case y esquema/bucket con el
+mismo nombre en snake_case). El dev **no tiene acceso a la base de datos**: en su PC solo existe `.env.local` con
+`VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_SUPABASE_SCHEMA` y `VITE_SUPABASE_BUCKET`. Claude escribe las
+migraciones en el PC del dev, el dev las sube a GitHub y **el administrador las aplica desde el VPS** (§7).
 
 ## 1. Modelo (cómo está montado)
 
@@ -23,14 +29,16 @@ Antes de empezar, lee `.env.local` del proyecto: `VITE_SUPABASE_SCHEMA` es el **
 | Permisos de filas | **RLS obligatorio**: toda tabla nace con RLS activado y no se puede desactivar |
 | Archivos | Bucket privado `<slug>` (50 MB/archivo). Leer: cualquier miembro. Subir/modificar/borrar: `admin` y `editor` |
 | Clave del frontend | `VITE_SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_…`, pública por diseño) |
-| Acceso SQL del dev | Rol `dev_<slug>` (dueño del esquema) por túnel SSH a `127.0.0.1:54322` |
+| Acceso del dev a la BD | **Ninguno**: solo la API con la clave publishable. Las migraciones las aplica el administrador |
 
 ## 2. Prohibido / no disponible
 
 - ❌ Crear tablas, funciones o vistas en `public` o en cualquier esquema que no sea `<slug>` (no hay permiso).
 - ❌ Usar la **service_role / secret key** en el proyecto. El dev no la tiene y nunca debe ir al frontend.
-- ❌ `supabase` CLI (`supabase init/link/db push/migration`), Supabase Cloud, Studio. Las migraciones se aplican con
-  `scripts/migrar.mjs` (ver §7).
+- ❌ `supabase` CLI (`supabase init/link/db push/migration`), Supabase Cloud, Studio. Las migraciones las aplica el
+  administrador (§7).
+- ❌ **Conectarse a la base de datos**, abrir túneles, pedir credenciales de BD (`.env.db` o similar) o ejecutar
+  migraciones. Claude no lo hace nunca; si el dev lo pide, le explica que eso lo hace el administrador.
 - ❌ Pantalla de **registro** (`signUp`) ni login social (OAuth). Solo email + contraseña, recuperación e invitación.
 - ❌ `alter table … disable row level security` (lo bloquea un trigger). Si algo "no se ve", falta una **política**.
 - ❌ Claves foráneas a `auth.users` y `select` sobre `auth.users` (sin permiso). Guarda el `uuid` (`default auth.uid()`).
@@ -78,13 +86,10 @@ alter table <slug>.tareas enable row level security;
 alter table <slug>.tareas force row level security;
 ```
 - `enable` deja la intención escrita en la migración y no depende del trigger del servidor.
-- `force` aplica RLS también al **dueño** de la tabla (`dev_<slug>`). Así, una función, vista o trigger que por error
+- `force` aplica RLS también al **dueño** de la tabla. Así, una función, vista o trigger que por error
   se ejecute como dueño **no se salta las políticas**.
-- `scripts/migrar.mjs` **rechaza** cualquier migración que cree una tabla sin estas dos líneas en el mismo archivo.
+- `npm run db:validar` **rechaza** cualquier migración que cree una tabla sin estas dos líneas en el mismo archivo.
 - Consecuencias de `force` (esperadas):
-  - Por el túnel, como `dev_<slug>`, un `select` de datos devuelve 0 filas: ese rol no es miembro ni tiene
-    `auth.uid()`. Para ver datos usa la app con un usuario del proyecto. Las consultas a catálogo (`pg_tables`,
-    `pg_policies`…) funcionan igual.
   - Una migración que inserte o corrija **datos** en una tabla ya creada (semilla, relleno) debe hacerlo en el mismo
     archivo con `alter table … no force row level security;` antes y `alter table … force row level security;`
     después. Va todo en una transacción, así que la tabla nunca queda sin `force`. Si la tabla se crea en ese mismo
@@ -132,8 +137,8 @@ nadie lo ve) que una fila que apunta a archivos que ya no existen.
 
 ## 5. Lista de verificación antes de proponer una migración
 
-Antes de enseñar una migración (o de aplicarla), Claude recorre esta lista. En su respuesta escribe
-**"Lista de verificación de SKILL.md §5: cumplida"** con los puntos marcados. Si un punto no aplica, lo dice y explica
+Antes de dar una migración por terminada, Claude recorre esta lista **y ejecuta `npm run db:validar`**. En su respuesta
+escribe **"Lista de verificación de SKILL.md §5: cumplida"** con los puntos marcados. Si un punto no aplica, lo dice y explica
 por qué; si alguno no se cumple, corrige la migración antes de proponerla.
 
 1. [ ] Todo objeto va en `<slug>` con nombre calificado; nada en `public` ni en otros esquemas.
@@ -151,22 +156,23 @@ por qué; si alguno no se cumple, corrige la migración antes de proponerla.
         definer` con `revoke execute … from authenticated` o validación de rol dentro.
 11. [ ] IDs y auditoría con `default` (`gen_random_uuid()`, `auth.uid()`, `now()`); índices en claves foráneas y
         filtros.
-12. [ ] Sin `begin`/`commit`; no se edita ninguna migración ya aplicada (los cambios van en un archivo nuevo).
+12. [ ] Sin `begin`/`commit`; no se edita ninguna migración ya subida a GitHub (los cambios van en un archivo nuevo).
 13. [ ] Sin secretos en el SQL ni en el código; nada de `service_role`, buckets, roles, extensiones ni políticas de
         `storage.objects` (eso es del administrador, §9).
 14. [ ] Si la migración viene con código de frontend: borra la fila antes que los archivos (§4e) y el `upsert` no
         envía columnas protegidas.
-15. [ ] `node scripts/migrar.mjs --validar` pasa sin errores.
+15. [ ] `npm run db:validar` pasa sin errores (si falla, corrige la migración y vuelve a ejecutarlo).
 
 ## 6. Frontend (detalles y código en `referencia/frontend.md`)
 
 - Paquete: `@supabase/supabase-js` v2. Cliente único con el esquema del proyecto. **Copia tal cual
-  `plantillas/supabase.js` a `src/lib/supabase.js`** (es el cliente oficial, idéntico al de `referencia/frontend.md`):
-  ```js
+  `plantillas/supabase.ts` a `src/lib/supabase.ts`** (es el cliente oficial, idéntico al que crea `proyecto-nuevo` y
+  al de `referencia/frontend.md`) y los tipos de las variables de `plantillas/env.d.ts` a `env.d.ts`:
+  ```ts
   createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
                { db: { schema: import.meta.env.VITE_SUPABASE_SCHEMA } })
   ```
-  (Vue 2 con Vue CLI: `process.env.VUE_APP_*`; con Vite: igual que Vue 3.)
+  (Proyectos antiguos en JavaScript: `plantillas/supabase.js`, ver nota al final de `referencia/frontend.md`.)
 - Datos: `supabase.from('tareas')…` (va al esquema `<slug>` automáticamente).
 - Funciones de `control` (RPC, siempre con `.schema('control')`):
 
@@ -193,20 +199,43 @@ por qué; si alguno no se cumple, corrige la migración antes de proponerla.
 
 ## 7. Migraciones (cómo cambiar la BD)
 
-- Todo cambio de estructura va en `supabase/migrations/NNNN_descripcion.sql` (`0001_inicial.sql`, `0002_…`). Nunca
-  edites una migración ya aplicada; crea otra nueva.
-- No pongas `begin`/`commit`: `scripts/migrar.mjs` envuelve cada archivo en una transacción y la registra en
-  `<slug>._migraciones`. Si falla, no se aplica nada de ese archivo.
+**Claude escribe la migración; el administrador la aplica.** El dev no tiene acceso a la BD.
+
+- Todo cambio de estructura va en `supabase/migrations/NNNN_descripcion.sql` (`0001_inicial.sql`, `0002_…`):
+  4 dígitos, guion bajo, minúsculas. Usa el siguiente número libre. **Nunca edites una migración ya subida a GitHub**:
+  los cambios van en una migración nueva. Plantilla de la primera: `plantillas/0001_inicial.sql`.
+- Sin `begin`/`commit`: el administrador aplica cada archivo dentro de una transacción. Si falla, no se aplica nada de él.
 - Cada migración que cree una tabla incluye **sus políticas** y su `enable` + `force row level security` en el mismo
   archivo (§4a).
-- Para aplicarlas: túnel abierto (`ssh -N -L 54322:127.0.0.1:54322 <usuario>@179.236.84.237`) y
-  `npm run db:migrar` (`npm run db:estado` para ver pendientes). La API ve los cambios sola, sin reiniciar.
-- **Validación previa**: antes de aplicar, `migrar.mjs` revisa todas las pendientes y, si alguna crea una tabla sin
-  `enable` + `force row level security` o contiene `begin`/`commit`, **no aplica ninguna** y dice qué líneas faltan.
-  `npm run db:estado` las marca como `✖ rechazada`. `npm run db:validar` (`node scripts/migrar.mjs --validar`)
-  revisa todos los archivos sin conectarse a la BD.
-- Si `scripts/migrar.mjs` no existe en el proyecto, o es una versión anterior sin validación, cópialo desde
-  `.claude/skills/supabase-grupodelnorte/plantillas/`.
+- **Claude NUNCA** se conecta a la BD, abre túneles, pide credenciales de BD ni ejecuta migraciones. Si el dev lo pide
+  ("aplícala", "ábreme el túnel", "dame el .env.db"), Claude responde que eso lo hace el administrador y le explica
+  el paso de abajo.
+- **Validador offline** (no necesita BD): `npm run db:validar` (`node scripts/validar-migraciones.mjs`). Lee el esquema
+  de `VITE_SUPABASE_SCHEMA` (`.env.local` o `.env.example`) y rechaza, con un mensaje que dice qué línea corregir:
+  tablas sin `enable` + `force row level security`, `disable row level security`, permisos a `anon`, uso de
+  `service_role`, objetos que toquen los esquemas `auth`, `storage`, `control` o `public` (salvo `auth.uid()`,
+  `auth.jwt()` y las funciones `control.es_miembro/tiene_rol/rol_en`), objetos fuera del esquema del proyecto o sin
+  calificar, `begin`/`commit` y nombres de archivo que no sean `NNNN_descripcion.sql`.
+- Si `scripts/validar-migraciones.mjs` o el script `db:validar` no existen en el proyecto: copia
+  `.claude/skills/supabase-grupodelnorte/plantillas/validar-migraciones.mjs` a `scripts/validar-migraciones.mjs` y añade
+  a `package.json`:
+  ```json
+  "scripts": {
+    "db:validar": "node scripts/validar-migraciones.mjs"
+  }
+  ```
+  (junto a los scripts que ya tenga; requiere Node 20.19+ / 22.12+; no necesita instalar nada más).
+- **Antes de dar la migración por terminada:** recorre la lista de §5 y ejecuta `npm run db:validar`. Si falla,
+  corrige y repite hasta que pase.
+- **Al terminar, Claude le dice al dev exactamente** (adaptando nombre y tablas):
+  > Creé la migración `supabase/migrations/0002_tareas.sql` (crea las tablas `tareas` y `adjuntos`).
+  > 1. Haz **commit y push** a GitHub.
+  > 2. **Avisa al administrador** para que la aplique en el servidor.
+  >
+  > ⚠ Hasta que el administrador la aplique, la parte del frontend que usa esas tablas **no funcionará** (error
+  > `PGRST205` / tabla no encontrada).
+- Si el frontend que escribes depende de tablas o columnas de una migración que aún no se aplicó, **avísalo** también al
+  terminar la pantalla, no solo al terminar la migración.
 
 ## 8. Diagnóstico rápido de errores
 
@@ -216,11 +245,10 @@ por qué; si alguno no se cumple, corrige la migración antes de proponerla.
 | `42501` / `new row violates row-level security policy` | Falta política `insert/update` o el rol no alcanza |
 | `42501 permission denied for table` en un `update` | Se intentó cambiar una columna sin `grant update` (§4c): ¿es protegida? Si debe ser editable, añádela al `grant` |
 | `42501 permission denied for table` en otro caso | La tabla no tiene `grant` (creada por otro rol) → `grant … to authenticated` |
-| `select` vacío por el túnel como `dev_<slug>` | Esperado: `force row level security` (§4a). Mira los datos desde la app |
 | `violates check constraint …_ruta_…` | La ruta del archivo no está en la carpeta de su registro (§4d) |
-| `migrar.mjs`: `✖ … sin RLS explícito` | Falta `enable` / `force row level security` tras un `create table` (§4a) |
+| `db:validar`: `✖ … sin RLS explícito` | Falta `enable` / `force row level security` tras un `create table` (§4a) |
 | `PGRST106` / `The schema must be one of…` | El esquema no está publicado (proyecto inactivo) → administrador |
-| `PGRST205` / tabla no encontrada | Migración no aplicada o nombre/esquema mal escrito |
+| `PGRST205` / tabla no encontrada | El administrador aún no aplicó la migración (§7), o nombre/esquema mal escrito |
 | `RLS es obligatorio…` | Se intentó desactivar RLS: escribe políticas |
 | `No autorizado: solo un admin…` | El usuario no es `admin` del proyecto |
 | `Signups not allowed` | Se llamó `signUp`: no existe registro, usa invitación |
@@ -230,4 +258,18 @@ por qué; si alguno no se cumple, corrige la migración antes de proponerla.
 
 Crear/eliminar el proyecto, asignar el **primer admin**, cambiar los roles disponibles del proyecto
 (p. ej. añadir `supervisor`), cambiar `url_app`, políticas de Storage especiales, habilitar Realtime, publicar la app
-en `https://<slug>.grupodelnorte.cloud`. Si la tarea necesita algo de esto, **dilo** en vez de buscar un atajo.
+en `https://<slug>.grupodelnorte.cloud`, **aplicar las migraciones** y todo lo que requiera acceso a la BD. Si la
+tarea necesita algo de esto, **dilo** en vez de buscar un atajo. `referencia/administrador.md` es solo para el
+administrador: no lo uses para guiar al dev.
+
+## 10. Proyecto pendiente (`.env.local` con `PENDIENTE`)
+
+Si algún valor de `.env.local` —sobre todo `VITE_SUPABASE_PUBLISHABLE_KEY`— contiene `PENDIENTE`, el proyecto **aún no
+existe en el servidor**. Claude puede:
+- trabajar la **interfaz** (pantallas, componentes, rutas, estilos) y
+- escribir **migraciones** (§7) siguiendo las mismas reglas.
+
+Y **avisa** al dev, al empezar y al terminar cada tarea relevante, de que **no podrá probar datos reales** (login,
+consultas, Storage) hasta que el administrador entregue el `.env.local` definitivo. No inventes una clave, no cambies
+el `.env.local` ni intentes probar contra el servidor; usa datos de ejemplo en la interfaz si hace falta, claramente
+marcados. Cuando llegue el `.env.local` real, el dev lo reemplaza y reinicia `npm run dev`.

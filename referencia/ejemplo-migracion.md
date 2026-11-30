@@ -24,7 +24,7 @@ Permisos resultantes (roles por defecto del proyecto):
 
 ```sql
 -- App de tareas: perfiles, tareas y adjuntos.
--- Sin begin/commit: migrar.mjs la ejecuta en una transacción (si algo falla no se aplica nada).
+-- Sin begin/commit: el administrador la aplica dentro de una transacción (si algo falla no se aplica nada).
 
 -- ═══ Perfiles ═══════════════════════════════════════════════════════════════════════════
 -- auth.users no es accesible: cada usuario guarda aquí su correo/nombre para que los demás
@@ -36,7 +36,7 @@ create table <slug>.perfiles (
   actualizado_en timestamptz not null default now()
 );
 
--- Regla a: RLS explícito. `force` hace que ni el dueño (dev_<slug>) se salte las políticas.
+-- Regla a: RLS explícito. `force` hace que ni el dueño de la tabla se salte las políticas.
 alter table <slug>.perfiles enable row level security;
 alter table <slug>.perfiles force row level security;
 
@@ -168,28 +168,14 @@ async function borrarTarea(tarea) {
 const ruta = `tareas/${tarea.id}/${crypto.randomUUID()}-${nombreSeguro(archivo.name)}`   // regla d
 ```
 
-Código completo: `src/views/TareasView.vue` y `src/composables/useSesion.js` del proyecto `pry_pruebas`, y
+Código completo: `src/views/TareasView.vue` y `src/composables/useSesion.ts` del proyecto `pry_pruebas`, y
 `referencia/frontend.md`.
 
 ## Comprobar después de aplicar
 
-```sql
--- Regla a: las tres tablas con true / true
-select c.relname, c.relrowsecurity, c.relforcerowsecurity
-from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = '<slug>' and c.relname in ('perfiles', 'tareas', 'adjuntos') order by 1;
-
--- Regla c: authenticated sin update sobre la tabla entera, y solo las columnas editables
-select c.relname, has_table_privilege('authenticated', c.oid, 'UPDATE') as update_tabla_entera,
-       array(select a.attname from pg_attribute a
-             where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
-               and has_column_privilege('authenticated', c.oid, a.attnum, 'UPDATE')
-             order by a.attnum) as columnas_editables
-from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = '<slug>' and c.relname in ('perfiles', 'tareas', 'adjuntos') order by 1;
--- Esperado: perfiles {email,nombre} · tareas {titulo,completada,asignada_a} · adjuntos: todas
--- (adjuntos conserva el grant por defecto, pero sin política de update RLS no deja actualizar nada)
-```
+Lo hace el administrador al aplicar la migración (consultas en `referencia/administrador.md`). Esperado para este
+ejemplo: RLS `true`/`true` en las tres tablas; `authenticated` solo puede actualizar `email, nombre` en perfiles y
+`titulo, completada, asignada_a` en tareas.
 
 ## Lista de verificación (SKILL.md §5) aplicada a este ejemplo
 
@@ -207,4 +193,4 @@ where n.nspname = '<slug>' and c.relname in ('perfiles', 'tareas', 'adjuntos') o
 12. ✔ Sin `begin`/`commit`.
 13. ✔ Sin secretos ni objetos del administrador.
 14. ✔ Frontend: fila antes que archivos; `upsert` sin `id`.
-15. ✔ `node scripts/migrar.mjs --validar` pasa.
+15. ✔ `npm run db:validar` pasa.

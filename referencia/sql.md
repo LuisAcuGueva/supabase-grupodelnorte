@@ -138,7 +138,7 @@ create view <slug>.tareas_resumen with (security_invoker = true) as
   select estado, count(*) as total from <slug>.tareas group by estado;
 ```
 
-Sin `security_invoker = true` la vista se ejecuta como `dev_<slug>` (dueño) y **expone todo**. Con `force row level
+Sin `security_invoker = true` la vista se ejecuta como el dueño de la tabla y **expone todo**. Con `force row level
 security` (§4a) el dueño tampoco vería nada, pero la regla sigue siendo `security_invoker`: no dependas de una sola
 barrera.
 
@@ -206,8 +206,8 @@ create policy tareas_editar on <slug>.tareas for update to authenticated using (
 
 ### Datos en una tabla con `force row level security`
 
-Como `dev_<slug>` no pasa ninguna política, una semilla o corrección de datos se hace así, en un único archivo (va
-en una transacción, la tabla nunca queda sin `force` para nadie más):
+El rol dueño del esquema (con el que el administrador aplica la migración) no pasa ninguna política, así que una semilla o
+corrección de datos se hace así, en un único archivo (va en una transacción, la tabla nunca queda sin `force` para nadie más):
 
 ```sql
 alter table <slug>.estados no force row level security;
@@ -230,27 +230,3 @@ grant update (col_editable_1, col_editable_2) on <slug>.tabla to authenticated; 
 grant select on <slug>.catalogo_publico to anon;
 create policy catalogo_publico_leer on <slug>.catalogo_publico for select to anon using (publicado);
 ```
-
-## Comprobar el estado desde el túnel (como `dev_<slug>`)
-
-```sql
--- RLS activado y forzado en cada tabla (las dos columnas deben ser true; _migraciones es del script)
-select c.relname, c.relrowsecurity, c.relforcerowsecurity
-from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = '<slug>' and c.relkind in ('r', 'p') order by 1;
-
--- Políticas
-select tablename, policyname, cmd, roles from pg_policies where schemaname = '<slug>' order by 1, 2;
-
--- Qué columnas puede actualizar authenticated (§4c) y si le queda update sobre la tabla entera (debe ser false)
-select table_name, column_name from information_schema.column_privileges
-where table_schema = '<slug>' and grantee = 'authenticated' and privilege_type = 'UPDATE' order by 1, 2;
-select c.relname, has_table_privilege('authenticated', c.oid, 'UPDATE') as update_tabla_entera
-from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = '<slug>' and c.relkind = 'r' order by 1;
-
--- Migraciones aplicadas
-select * from <slug>._migraciones order by nombre;
-```
-
-Con `force row level security`, un `select` de **datos** desde el túnel devuelve 0 filas (esperado, §4a).

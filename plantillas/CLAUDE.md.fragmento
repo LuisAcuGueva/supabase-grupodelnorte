@@ -5,5 +5,10 @@ migraciones, login, usuarios, roles, permisos o archivos, lee y sigue la skill `
 (`.claude/skills/supabase-grupodelnorte/SKILL.md`). Sus reglas tienen prioridad sobre lo que sepas de Supabase en general.
 
 - Esquema del proyecto: el valor de `VITE_SUPABASE_SCHEMA` en `.env.local`.
-- Cambios de BD solo con migraciones en `supabase/migrations/` y `npm run db:migrar`.
-- Nunca subir `.env.local` ni `.env.db`.
+- No hay acceso a la base de datos desde este PC (ni túnel, ni `.env.db`): no intentes conectarte ni ejecutar migraciones.
+- Cambios de BD solo con migraciones nuevas en `supabase/migrations/NNNN_descripcion.sql`. Antes de darlas por
+  terminadas: lista de verificación de la skill + `npm run db:validar`. Luego: commit, push y avisar al administrador,
+  que las aplica.
+- Si `.env.local` contiene `PENDIENTE`, el proyecto aún no existe en el servidor: se puede trabajar la interfaz y las
+  migraciones, pero no probar datos reales hasta que el administrador entregue el `.env.local`.
+- Nunca subir `.env.local`.
